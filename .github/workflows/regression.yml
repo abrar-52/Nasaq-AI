@@ -1,0 +1,42 @@
+name: NASAQ regression tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run JavaScript regression tests
+        run: node --test tests/nasaq.test.cjs
+      - name: Verify embedded and standalone Excel files
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib, re, zipfile, xml.etree.ElementTree as ET
+          html = pathlib.Path('index.html').read_text(encoding='utf-8')
+          embedded = re.search(r'const PRODUCTIVITY_KIT="([A-Za-z0-9+/=]+)"', html).group(1)
+          path = pathlib.Path('my_productivity_kit.xlsx')
+          assert base64.b64decode(embedded, validate=True) == path.read_bytes()
+          ns = {'x':'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+          with zipfile.ZipFile(path) as z:
+              assert z.testzip() is None
+              workbook = ET.fromstring(z.read('xl/workbook.xml'))
+              assert [s.attrib['name'] for s in workbook.findall('.//x:sheet',ns)] == ['Measurement','Tests']
+              sheet = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+              cells = {c.attrib['r']:c for c in sheet.findall('.//x:c', ns)}
+              for row in (4,5,6,7):
+                  for col in 'GHI':
+                      assert cells[f'{col}{row}'].find('x:f',ns) is not None
+              for ref in ('B10','B11'):
+                  assert cells[ref].find('x:f',ns) is not None
+              for name in ('xl/worksheets/sheet1.xml','xl/worksheets/sheet2.xml'):
+                  assert not any(c.attrib.get('t') == 'e' for c in ET.fromstring(z.read(name)).findall('.//x:c',ns))
+          print('Workbook structure, embedded parity and formula presence: OK')
+          PY
