@@ -1,0 +1,27 @@
+// Node.js 20+, no dependencies. Execute: node --test tests/nasaq.test.cjs
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+const js=html.split('<script>')[1].split('</script>')[0];
+const end='render();window.NASAQ_TEST={score,tier,days,addBusiness,complete,seed,canSee};})();';
+function boot(){
+  assert.ok(js.includes(end),'Update harness if application bootstrap changes');
+  const h=js.replace(end,"render=()=>{};notify=(t)=>{message=t};return {score,tier,days,similarityTokens,similarities,TPI_LEVELS,TPI_RUBRIC,RICE_PROMPT,parseAnalysisText,cases:CAPSTONE_CASES,set:(rr,ro='employee')=>{rows=rr;role=ro;department='BI'},role:ro=>{role=ro},approvalError,qualityPassed,action,recordQuality,resolveMissing,aiReview,editFactors,addMeasure,getMeasures:()=>measures};})();");
+  return new Function('localStorage','return '+h.trim())({getItem:()=>null,setItem:()=>{}});
+}
+const base=()=>({id:'test',title:'لوحة',text:'طلب لوحة اصطناعية',department:'BI',source:'other',creator:'employee',state:'analysis',summary:'ملخص',factors:[50,50,50,50,50],reasons:['دليل','دليل','دليل','دليل','دليل'],created:'2026-12-16T00:00:00Z',tasks:[],history:[]});
+const form=(omit=[])=>({has:k=>!omit.includes(k)});
+test('JavaScript syntax',()=>{new Function(js)});
+test('25 rubric definitions and prompt parity',()=>{const a=boot();assert.equal(a.TPI_RUBRIC.length,5);assert.ok(a.TPI_RUBRIC.every(x=>x.length===5));assert.ok(a.TPI_RUBRIC.flat().every(x=>a.RICE_PROMPT.includes(x)));assert.ok(a.RICE_PROMPT.includes('الصفر يتطلب دليلاً'));assert.ok(fs.readFileSync(path.join(root,'PROMPT_RICE.md'),'utf8').includes(a.RICE_PROMPT));});
+test('TPI weights and incomplete/invalid values',()=>{const a=boot();assert.equal(a.score({factors:[100,75,50,25,0]}),62.5);assert.equal(a.score({factors:[0,0,0,0,0]}),0);assert.equal(a.score({factors:[100,100,100,100,100]}),100);for(const f of [[null,0,0,0,0],[20,25,50,75,100],['25',25,25,25,25],[25,25]])assert.equal(a.score({factors:f}),null);});
+test('TPI class boundaries and SLA',()=>{const a=boot();for(const [n,t,d] of [[0,'low',20],[39.99,'low',20],[40,'medium',10],[59.99,'medium',10],[60,'high',5],[79.99,'high',5],[80,'critical',2],[100,'critical',2],[null,'none',null]]){assert.equal(a.tier(n),t);assert.equal(a.days(n),d)}});
+test('Arabic normalization and similarity scope',()=>{const a=boot(),tokens=t=>[...a.similarityTokens(t)].sort().join(' ');assert.equal(tokens('الإِنجــاز والمؤشرات'),tokens('الانجاز والمؤشرات'));assert.equal(tokens('المؤشرات المدارس'),tokens('مؤشرات مدارس'));assert.equal(tokens('الـ'),'');const x=base(),y={...x,id:'2'},z={...x,id:'3',department:'CUR'},w={...x,id:'4',deletedAt:'2026-12-16'};a.set([x,y,z,w]);assert.equal(a.similarities(x).length,1);assert.equal(a.similarities(x)[0].sim,100);});
+test('quality gate, critical checks and human role',()=>{const a=boot(),x=base();a.set([x]);a.action(x.id,'priority');assert.equal(x.state,'analysis');for(const omit of [['q0','q1'],['c0'],['q3']]){a.recordQuality(x.id,form(omit));a.action(x.id,'priority');assert.equal(x.state,'analysis')}a.recordQuality(x.id,form(['q0']));a.action(x.id,'priority');assert.equal(x.state,'priority');a.action(x.id,'approve');assert.equal(x.state,'priority');a.role('manager');a.action(x.id,'approve');assert.equal(x.state,'assignment');});
+test('individual missing answers and AI review',()=>{const a=boot(),x=base();x.state='info';x.aiImported={missingInformation:['الفترة','المصدر'],reviewed:false};x.aiReviewPending=true;a.set([x]);for(const answers of [['الربع الأول'],['الربع الأول','تم'],['الربع الأول','test@example.invalid']]){a.resolveMissing(x.id,answers);assert.equal(x.state,'info');assert.equal(x.aiImported.missingInformation.length,2)}a.resolveMissing(x.id,['الربع الأول 2026','مصدر اصطناعي']);assert.equal(x.state,'analysis');assert.equal(x.resolvedInformation.responses.length,2);a.recordQuality(x.id,form());assert.ok(!x.qualityReview);a.aiReview(x.id);a.recordQuality(x.id,form());assert.ok(a.qualityPassed(x));});
+test('editing invalidates approval',()=>{const a=boot(),x=base();a.set([x]);a.recordQuality(x.id,form());a.action(x.id,'priority');a.editFactors(x.id,{get:k=>k.startsWith('reason')?'دليل':/^f\d$/.test(k)?'50':k==='department'?'BI':k==='summary'?'ملخص معدل':k==='title'?'لوحة':''});assert.equal(x.state,'analysis');assert.ok(!x.qualityReview);});
+test('final approval rechecks similarity',()=>{const a=boot(),x=base();a.set([x]);a.recordQuality(x.id,form());a.action(x.id,'priority');a.set([x,{...base(),id:'duplicate'}],'manager');a.action(x.id,'approve');assert.equal(x.state,'priority');x.similarityDecision='طلب مستقل لسبب موثق';a.action(x.id,'approve');assert.equal(x.state,'assignment');});
+test('four historical AI outputs parse and suspend TPI',()=>{const a=boot();assert.equal(a.cases.length,4);for(const c of a.cases){const p=a.parseAnalysisText(c.answer);assert.ok(p.proposedFactors.every(v=>v.level===null));assert.ok(p.missingInformation.length>0);assert.equal(a.score({factors:p.proposedFactors.map(v=>v.level)}),null);}});
+test('measurement quality requires human department choice',()=>{const a=boot();const vals={before:'10',ai:'2',review:'2',correction:'1',kind:'synthetic',evidence:'اختبار اصطناعي'};a.addMeasure({get:k=>vals[k],has:k=>k!=='q3'});assert.equal(a.getMeasures()[0].quality,90);assert.equal(a.getMeasures()[0].accepted,false);});
